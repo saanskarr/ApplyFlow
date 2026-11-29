@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import {
   defaults,
+  generalOutreach,
+  coldRoleIdeas,
   emptyFields,
   labels,
   render,
@@ -87,7 +89,10 @@ export default function Workspace() {
   const [snap, setSnap] = useState(initial),
     [ready, setReady] = useState(false);
   const [kind, setKind] = useState<Kind>('cold'),
-    [fields, setFields] = useState<Fields>(emptyFields);
+    [fields, setFields] = useState<Fields>({
+      ...emptyFields,
+      role: generalOutreach,
+    });
   const [overrides, setOverrides] = useState<Partial<Record<Kind, Template>>>(
       {},
     ),
@@ -166,6 +171,23 @@ export default function Workspace() {
     setScreen(view);
     setNotice(null);
   }
+  function selectKind(next: Kind) {
+    if (next !== kind) {
+      setFields((current) => ({
+        ...current,
+        role:
+          next === 'followup' && current.role === generalOutreach
+            ? ''
+            : next === 'cold' && !current.role.trim()
+              ? generalOutreach
+              : current.role,
+      }));
+      setApplied(false);
+    }
+    setKind(next);
+    setEditing(false);
+    setNotice(null);
+  }
   const template = overrides[kind] || snap.templates[kind];
   const message = render(template, fields, kind);
   async function startReview() {
@@ -197,7 +219,10 @@ export default function Workspace() {
         throw e;
       }
       setReview(null);
-      setFields(emptyFields);
+      setFields({
+        ...emptyFields,
+        role: kind === 'cold' ? generalOutreach : '',
+      });
       setOverrides({});
       setApplied(false);
       setEditing(false);
@@ -253,7 +278,16 @@ export default function Workspace() {
         <input
           type={type}
           required={required}
-          maxLength={key === 'recipient' ? 254 : 120}
+          list={
+            key === 'role' && kind === 'cold' ? 'cold-role-ideas' : undefined
+          }
+          maxLength={
+            key === 'recipient'
+              ? 254
+              : key === 'role' && kind === 'cold'
+                ? 200
+                : 120
+          }
           value={fields[key]}
           placeholder={hint}
           onChange={(e) => {
@@ -390,14 +424,7 @@ export default function Workspace() {
           />
           {screen === 'Compose' && (
             <>
-              <Selector
-                kind={kind}
-                onChange={(k) => {
-                  setKind(k);
-                  setEditing(false);
-                  setNotice(null);
-                }}
-              />
+              <Selector kind={kind} onChange={selectKind} />
               <div className="compose-grid">
                 <form
                   className="panel compose-panel"
@@ -420,9 +447,20 @@ export default function Workspace() {
                     )}
                     {field(
                       'role',
-                      'Job profile / role',
-                      'e.g. Data Analyst Intern',
+                      kind === 'cold'
+                        ? 'Job profile / roles of interest'
+                        : 'Job profile / role',
+                      kind === 'cold'
+                        ? 'e.g. Data Science, Python Backend Engineer'
+                        : 'e.g. Data Analyst Intern',
                       true,
+                    )}
+                    {kind === 'cold' && (
+                      <datalist id="cold-role-ideas">
+                        {coldRoleIdeas.map((role) => (
+                          <option key={role} value={role} />
+                        ))}
+                      </datalist>
                     )}
                     <div className="pair">
                       {field('name', 'Recipient name', 'e.g. Taylor')}
@@ -509,7 +547,7 @@ export default function Workspace() {
           )}
           {screen === 'Templates' && (
             <div className="narrow">
-              <Selector kind={kind} onChange={setKind} />
+              <Selector kind={kind} onChange={selectKind} />
               {ready && (
                 <Editor
                   key={kind}

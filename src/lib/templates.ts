@@ -20,18 +20,28 @@ export const labels = {
   cold: 'Cold Outreach',
   followup: 'Application Follow-up',
 };
+export const generalOutreach = 'General opportunities';
+export const coldRoleIdeas = [
+  generalOutreach,
+  'Data Analyst',
+  'Data Science',
+  'Machine Learning Engineer',
+  'AI Engineer',
+  'Python Backend Engineer',
+  'Python Full Stack Engineer',
+];
 export const defaults: Record<Kind, Template> = {
   cold: {
-    subject: 'Interest in {{role}}{{companyPhrase}} | Sanskar Gupta',
+    subject: '{{outreachSubject}}{{companyPhrase}}',
     body: `{{greeting}}
 
-I'm a B.Tech Computer Science (Data Science) student at ABES Engineering College, graduating in 2027. I'm reaching out to express my interest in {{role}} opportunities{{companyPhrase}}.
+I'm Sanskar Gupta, a B.Tech Computer Science (Data Science) student at ABES Engineering College, graduating in 2027. {{outreachInterest}}
 
 {{relevantHighlights}}
 
 {{customNote}}
 
-I've attached my résumé for context. If my background could be useful to your team, I'd welcome a short conversation about the role and what you're working on.
+I've attached my résumé. Would you be open to a brief conversation about where I could contribute? If another team would be a closer fit, I'd appreciate a suggestion on whom to contact.
 
 Best regards,
 {{senderName}}
@@ -56,35 +66,82 @@ Best regards,
 {{linkedin}}`,
   },
 };
-const highlights = [
+const experience = {
+  analyst:
+    'At Wheeltrix, I cleaned over 2,500 customer and sales records with Pandas and NumPy, then built charts to show how sales varied by region and product.',
+  science:
+    'During my data analyst internship at Wheeltrix, I worked with two relational datasets, resolving missing values and duplicates before analyzing regional sales patterns.',
+  ml: 'For MovieMind, I built a content-based recommender that uses TF-IDF and cosine similarity to rank films from a catalog of more than 45,000 titles.',
+  ai: 'For SigmaLearn AI, I built a teaching assistant that retrieves relevant course material and uses Gemini to answer questions with video and timestamp references.',
+  backend:
+    'For a social media backend, I built Python APIs with FastAPI, stored application data in PostgreSQL, and implemented JWT-based login.',
+  fullstack:
+    'For MovieMind, I connected a Python FastAPI recommendation service to a Streamlit interface where users can search for a film and explore similar titles.',
+  frontend:
+    'For SigmaLearn AI, I built a Next.js and React interface that lets learners find answers grounded in course videos.',
+};
+const profiles = [
   {
-    match: /\b(front[ -]?end|react|next\.?js|web design)\b/i,
-    cold: "For SigmaLearn AI, I built the course assistant's frontend with Next.js and React. The interface connects learners with answers grounded in course videos, with references to the relevant timestamps.",
-    short:
-      'My frontend work includes building the Next.js and React interface for a course teaching assistant.',
-  },
-  {
-    match: /\b(back[ -]?end|full[ -]?stack|api|fastapi)\b/i,
-    cold: 'For MovieMind, I built a FastAPI service that ranks recommendations across metadata for more than 45,000 films. In a separate social media backend project, I implemented JWT-based login and connected the API to PostgreSQL.',
-    short:
-      "I've built Python APIs with FastAPI, including a recommendation service and a PostgreSQL-backed social media project.",
-  },
-  {
-    match: /\b(ai|ml|machine learning|rag|nlp|llm|data scien\w*)\b/i,
-    cold: 'I built SigmaLearn AI, a teaching assistant that retrieves relevant course material and uses an LLM to answer questions with video references. For MovieMind, I used TF-IDF and cosine similarity to recommend titles from metadata for over 45,000 films.',
-    short:
-      'My projects include a retrieval-augmented teaching assistant and a movie recommender built with TF-IDF and cosine similarity.',
-  },
-  {
-    match: /\b(data|analyst|analytics|business intelligence|sql|bi)\b/i,
-    cold: 'During my data analyst internship at Wheeltrix, I cleaned over 2,500 records across two relational datasets with Pandas and NumPy. I used Matplotlib and Seaborn to examine sales trends and regional performance, then summarized the findings in a dashboard.',
+    match:
+      /\b(data analy\w*|analyst|analytics|business intelligence|sql|bi)\b/i,
+    evidence: experience.analyst,
+    second:
+      'I summarized the findings in a dashboard for the final internship report.',
     short:
       'At Wheeltrix, I used Pandas and NumPy to clean over 2,500 records and visualized regional sales performance.',
+  },
+  {
+    match: /\bdata scien\w*\b/i,
+    evidence: experience.science,
+    second: experience.ml,
+    short:
+      'My experience includes exploratory data analysis at Wheeltrix and building a content-based film recommender.',
+  },
+  {
+    match: /\b(ml|machine[ -]learning|deep learning)\b/i,
+    evidence: experience.ml,
+    second:
+      'I exposed the recommendations through a FastAPI endpoint and added fuzzy matching for film titles.',
+    short:
+      'For MovieMind, I applied TF-IDF and cosine similarity to metadata for over 45,000 films.',
+  },
+  {
+    match: /\b(ai|artificial intelligence|rag|nlp|llms?)\b/i,
+    evidence: experience.ai,
+    second:
+      'I indexed 1,727 chunks of course material in Pinecone to support that retrieval.',
+    short:
+      'I built a retrieval-augmented teaching assistant that grounds its answers in course material.',
+  },
+  {
+    match: /\b(back[ -]?end|fastapi|apis?)\b/i,
+    evidence: experience.backend,
+    second: 'I also implemented a feature that lets users like posts.',
+    short:
+      'My Python backend projects use FastAPI, PostgreSQL and JWT authentication.',
+  },
+  {
+    match: /\bfull[ -]?stack\b/i,
+    evidence: experience.fullstack,
+    second:
+      'I added fuzzy title matching and integrated TMDB posters into the results.',
+    short:
+      'I built MovieMind from its Python recommendation API through to its Streamlit interface.',
+  },
+  {
+    match: /\b(front[ -]?end|react|next\.?js|web design)\b/i,
+    evidence: experience.frontend,
+    second:
+      'The interface presents video and timestamp references alongside the generated answer.',
+    short:
+      'My frontend work includes building the Next.js and React interface for a course teaching assistant.',
   },
 ];
 export const tokens = [
   'greeting',
   'role',
+  'outreachSubject',
+  'outreachInterest',
   'companyPhrase',
   'applicationDatePhrase',
   'relevantHighlights',
@@ -99,12 +156,32 @@ export function render(
   fields: Fields,
   kind: Kind,
 ): Template {
-  const h = highlights.find((item) => item.match.test(fields.role));
+  const role = fields.role.trim();
+  const broad = !role || role.toLowerCase() === generalOutreach.toLowerCase();
+  const companyPhrase = fields.company.trim()
+    ? ' at ' + fields.company.trim()
+    : '';
+  const matches = profiles
+    .map((profile) => ({ profile, index: role.search(profile.match) }))
+    .filter((item) => item.index >= 0)
+    .sort((a, b) => a.index - b.index);
+  const first = matches[0]?.profile;
+  const second = matches[1]?.profile;
+  const generalSubject = 'Exploring internship and early-career opportunities';
+  const outreachInterest = broad
+    ? "I'm exploring internships and early-career roles" +
+      companyPhrase +
+      '. My interests include data analysis and data science, machine learning and AI engineering, and Python backend or full-stack development.'
+    : "I'm reaching out about " + role + ' opportunities' + companyPhrase + '.';
+
   const date = fields.date && new Date(fields.date + 'T00:00:00Z');
   const values: Record<string, string> = {
     greeting: 'Dear ' + (fields.name.trim() || 'Hiring Team') + ',',
-    role: fields.role.trim() || '[job role]',
-    companyPhrase: fields.company.trim() ? ' at ' + fields.company.trim() : '',
+    role: role || '[job role]',
+    outreachSubject:
+      broad || role.length > 80 ? generalSubject : 'Interest in ' + role,
+    outreachInterest,
+    companyPhrase,
     applicationDatePhrase:
       kind === 'followup' && date && !Number.isNaN(+date)
         ? ' on ' +
@@ -115,11 +192,11 @@ export function render(
             timeZone: 'UTC',
           })
         : '',
-    relevantHighlights:
-      h?.cold ??
-      'My experience spans a data analyst internship at Wheeltrix and hands-on software projects. At Wheeltrix, I worked with customer and sales data in Python. For MovieMind, I built a recommendation service that turns film metadata into ranked suggestions.',
+    relevantHighlights: first
+      ? first.evidence + ' ' + (second?.evidence || first.second)
+      : experience.analyst + ' ' + experience.fullstack,
     followupHighlights:
-      h?.short ??
+      first?.short ??
       'My background includes a data analyst internship at Wheeltrix and building a Python recommendation service.',
     customNote: fields.note.trim(),
     senderName: 'Sanskar Gupta',
@@ -214,7 +291,7 @@ export function validateDraft(value: unknown) {
   return {
     kind,
     recipient: email(o.recipient),
-    role: string(o.role, 'job role', 120),
+    role: string(o.role, 'job role', kind === 'cold' ? 200 : 120),
     company: string(o.company, 'company', 120, false, false),
     ...validateText(o),
   };

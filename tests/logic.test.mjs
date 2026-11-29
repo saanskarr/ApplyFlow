@@ -42,7 +42,10 @@ test('role matching selects distinct verified experience and projects', () => {
   for (const [role, pattern] of [
     ['Backend developer', /JWT/],
     ['Frontend intern', /Next.js/],
-    ['AI engineer', /TF-IDF/],
+    ['AI engineer', /Pinecone/],
+    ['Data Science', /relational datasets/],
+    ['Machine Learning Engineer', /TF-IDF/],
+    ['Full stack engineering with Python', /Streamlit/],
     ['Data Analyst', /2,500/],
     ['General intern', /Wheeltrix/],
   ]) {
@@ -51,6 +54,32 @@ test('role matching selects distinct verified experience and projects', () => {
       pattern,
     );
   }
+});
+test('general outreach names all six interests; combined roles retain the requested focus', () => {
+  const draft = (role) =>
+    render(
+      defaults.cold,
+      { ...emptyFields, role, company: 'Example Co' },
+      'cold',
+    );
+  const broad = draft('General opportunities');
+  assert.match(broad.subject, /early-career opportunities at Example Co/);
+  for (const phrase of [
+    'data analysis',
+    'data science',
+    'machine learning',
+    'AI engineering',
+    'Python backend',
+    'full-stack development',
+  ])
+    assert.ok(broad.body.includes(phrase));
+  const combined = draft('AI Engineer and Python Backend Engineer');
+  assert.match(combined.body, /SigmaLearn AI/);
+  assert.match(combined.body, /PostgreSQL/);
+  assert.match(
+    draft('Research Engineering Intern').body,
+    /Research Engineering Intern/,
+  );
 });
 test('invalid addresses, header injection, missing fields and unfinished templates fail closed', () => {
   for (const e of [

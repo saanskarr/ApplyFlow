@@ -92,7 +92,16 @@ try {
     '',
   );
   await page.getByLabel('Recipient email').fill('recruiter@example.test');
-  await page.getByLabel('Job profile / role').fill('Data Analyst');
+  const interests = page.getByLabel('Job profile / roles of interest');
+  assert.equal(await interests.inputValue(), 'General opportunities');
+  assert.match(
+    await page.locator('.letter').innerText(),
+    /Python backend or full-stack/,
+  );
+  await interests.fill('AI Engineer and Python Backend Engineer');
+  await page.locator('.letter').filter({ hasText: 'PostgreSQL' }).waitFor();
+  assert.match(await page.locator('.letter').innerText(), /SigmaLearn AI/);
+  await interests.fill('Data Analyst');
   await page.getByLabel('Company', { exact: true }).fill('Example Co');
   await page.getByLabel('Recipient name').fill('Taylor');
   await page.locator('.letter').filter({ hasText: 'Dear Taylor,' }).waitFor();
