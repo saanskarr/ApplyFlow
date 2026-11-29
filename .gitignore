@@ -1,0 +1,14 @@
+node_modules/
+.next/
+*.tsbuildinfo
+.env*
+!.env.example
+.data/
+private-resume/
+*.pdf
+.DS_Store
+test-results/
+coverage/
+*.pem
+client_secret*.json
+credentials*.json
