@@ -1,24 +1,34 @@
+import { query, transaction, hosted } from './database.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { InputError, type Draft, email } from './templates.ts';
 import {
   configured,
-  db,
   digest,
   newSession,
   nonce,
   owner,
   seal,
   unseal,
-  transaction,
   type Session,
   type Tokens,
 } from './store.ts';
 
-export const origin = 'http://localhost:3000';
+export const origin =
+  process.env.APP_ORIGIN ||
+  (process.env.VERCEL
+    ? 'https://' +
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL || 'unconfigured.invalid')
+    : 'http://localhost:3000');
+if (
+  (hosted() && !origin.startsWith('https://')) ||
+  new URL(origin).origin !== origin ||
+  (!hosted() && origin !== 'http://localhost:3000')
+)
+  throw new Error('Set APP_ORIGIN to the canonical HTTPS origin.');
 const redirectUri = origin + '/api/auth/callback';
 const scope = 'https://www.googleapis.com/auth/gmail.send';
 const tokenUrl = 'https://oauth2.googleapis.com/token';
-export function authorize(s: Session) {
+export async function authorize(s: Session, intent: 'login' | 'gmail') {
   if (!configured())
     throw new InputError(
       'Add Google credentials, owner email and encryption key to .env.local, then restart ApplyFlow.',
@@ -26,22 +36,28 @@ export function authorize(s: Session) {
     );
   const state = nonce(),
     verifier = nonce();
-  db()
-    .prepare('UPDATE sessions SET state=?,verifier=?,stateUntil=? WHERE id=?')
-    .run(digest(state), verifier, Date.now() + 600000, s.id);
-  const query = new URLSearchParams({
+  await query(
+    'UPDATE sessions SET state=?,verifier=?,stateUntil=? WHERE id=?',
+    digest(state),
+    intent + '.' + verifier,
+    Date.now() + 600000,
+    s.id,
+  );
+  const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: scope + ' https://www.googleapis.com/auth/userinfo.email',
+    scope:
+      (intent === 'gmail' ? scope + ' ' : '') +
+      'openid https://www.googleapis.com/auth/userinfo.email',
     state,
-    access_type: 'offline',
-    prompt: 'consent',
-    login_hint: owner(),
+    ...(intent === 'gmail'
+      ? { access_type: 'offline', prompt: 'consent', login_hint: s.email! }
+      : { prompt: 'select_account' }),
     code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   });
-  return 'https://accounts.google.com/o/oauth2/v2/auth?' + query;
+  return 'https://accounts.google.com/o/oauth2/v2/auth?' + params;
 }
 async function exchange(params: Record<string, string>) {
   const response = await fetch(tokenUrl, {
@@ -66,28 +82,31 @@ async function exchange(params: Record<string, string>) {
   return data;
 }
 export async function callback(s: Session, params: URLSearchParams) {
-  const row = db()
-    .prepare(
-      'UPDATE sessions SET state=NULL,stateUntil=NULL WHERE id=? AND state=? AND stateUntil>? RETURNING verifier',
-    )
-    .get(s.id, digest(params.get('state') || ''), Date.now());
+  const [row] = await query(
+    'UPDATE sessions SET state=NULL,stateUntil=NULL WHERE id=? AND state=? AND stateUntil>? RETURNING verifier',
+    s.id,
+    digest(params.get('state') || ''),
+    Date.now(),
+  );
   if (!row)
-    throw new InputError(
-      'The Google connection request expired. Start again from Settings.',
-    );
+    throw new InputError('The sign-in request expired. Please try again.');
   if (params.has('error') || !params.get('code'))
     throw new InputError('Google consent was cancelled or incomplete.');
+  const [intent, verifier] = String(row.verifier).split('.');
+  if (intent !== 'login' && (intent !== 'gmail' || !s.email))
+    throw new InputError('Start a new sign-in request.');
   const data = await exchange({
     code: params.get('code')!,
-    code_verifier: String(row.verifier),
+    code_verifier: verifier,
     grant_type: 'authorization_code',
     redirect_uri: redirectUri,
   });
   if (
-    !String(data.scope || '')
+    intent === 'gmail' &&
+    (!String(data.scope || '')
       .split(' ')
       .includes(scope) ||
-    !data.refresh_token
+      !data.refresh_token)
   )
     throw new InputError(
       'Grant Gmail sending permission and offline access, then reconnect.',
@@ -106,26 +125,59 @@ export async function callback(s: Session, params: URLSearchParams) {
   const user = await response.json();
   if (
     user.verified_email !== true ||
-    typeof user.email !== 'string' ||
-    user.email.toLowerCase() !== owner()
+    typeof user.id !== 'string' ||
+    !user.id ||
+    typeof user.email !== 'string'
   )
-    throw new InputError(
-      'Connect the verified Google account configured as OWNER_EMAIL.',
-      403,
+    throw new InputError('A verified Google identity is required.', 403);
+  const address = email(user.email).toLowerCase();
+  return transaction(async () => {
+    const [registered] = await query(
+      'SELECT workspace FROM identities WHERE subject=?',
+      user.id,
     );
-  return transaction(() => {
-    const cookie = newSession(),
-      id = digest(cookie);
-    const tokens = {
-      access: data.access_token,
-      refresh: data.refresh_token,
-      expires: Date.now() + Number(data.expires_in || 3600) * 1000,
+    const workspace = registered
+      ? String(registered.workspace)
+      : address === owner()
+        ? owner()
+        : 'google:' + user.id;
+    if (intent === 'gmail' && (workspace !== s.owner || address !== s.email))
+      throw new InputError(
+        'Connect Gmail using the same Google account as your workspace.',
+        403,
+      );
+    if (!registered)
+      await query(
+        'INSERT INTO identities VALUES(?,?,?)',
+        user.id,
+        workspace,
+        address,
+      );
+    else
+      await query(
+        'UPDATE identities SET email=? WHERE subject=?',
+        address,
+        user.id,
+      );
+    const tokens =
+      intent === 'gmail'
+        ? {
+            access: data.access_token,
+            refresh: data.refresh_token,
+            expires: Date.now() + Number(data.expires_in || 3600) * 1000,
+          }
+        : null;
+    const removed = await query(
+      'DELETE FROM sessions WHERE id=? RETURNING id',
+      s.id,
+    );
+    if (!removed.length)
+      throw new InputError('This session expired. Sign in again.', 401);
+    const cookie = await newSession(workspace, address, tokens);
+    return {
+      cookie,
+      message: intent === 'gmail' ? 'Gmail connected.' : 'Signed in.',
     };
-    db()
-      .prepare('UPDATE sessions SET email=?,tokens=? WHERE id=?')
-      .run(owner(), seal(tokens, id), id);
-    db().prepare('DELETE FROM sessions WHERE id=?').run(s.id);
-    return cookie;
   });
 }
 export async function accessToken(s: Session) {
@@ -140,15 +192,17 @@ export async function accessToken(s: Session) {
     refresh: data.refresh_token || t.refresh,
     expires: Date.now() + Number(data.expires_in || 3600) * 1000,
   };
-  const changed = db()
-    .prepare('UPDATE sessions SET tokens=? WHERE id=?')
-    .run(seal(next, s.id), s.id);
-  if (!changed.changes)
+  const changed = await query(
+    'UPDATE sessions SET tokens=? WHERE id=? RETURNING id',
+    seal(next, s.id),
+    s.id,
+  );
+  if (!changed.length)
     throw new InputError('Your session ended. Reconnect Gmail.', 401);
   return next.access;
 }
 export async function disconnect(s: Session) {
-  db().prepare('DELETE FROM sessions WHERE id=?').run(s.id);
+  await query('UPDATE sessions SET tokens=NULL WHERE id=?', s.id);
   if (!s.tokens) return true;
   try {
     const r = await fetch('https://oauth2.googleapis.com/revoke', {

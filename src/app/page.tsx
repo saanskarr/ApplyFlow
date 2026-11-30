@@ -59,6 +59,10 @@ const subtitles = {
   Settings: 'Manage your sending account and private résumé.',
 };
 const initial: Snapshot = {
+  identity: null,
+  defaults,
+  profile: { name: '' },
+  maxPdf: 8 * 1048576,
   account: null,
   configured: false,
   templates: defaults,
@@ -105,7 +109,7 @@ export default function Workspace() {
   const upload = useRef<HTMLInputElement>(null);
   const refresh = useCallback(async () => {
     const data = await request<Snapshot>('session');
-    setSnap(data);
+    setSnap({ ...initial, ...data });
     setReady(true);
   }, []);
   const fail = useCallback(
@@ -122,19 +126,23 @@ export default function Workspace() {
     request<Snapshot>('session')
       .then((data) => {
         if (ignore) return;
-        setSnap(data);
+        setSnap({ ...initial, ...data });
         setReady(true);
         const message = new URLSearchParams(window.location.search).get(
           'connection',
         );
         if (message) {
-          setScreen('Settings');
-          setNotice({ text: message, error: message !== 'Gmail connected.' });
+          setScreen(message === 'Signed in.' ? 'Compose' : 'Settings');
+          setNotice({
+            text: message,
+            error: !['Signed in.', 'Gmail connected.'].includes(message),
+          });
           window.history.replaceState({}, '', window.location.pathname);
           try {
             const saved = sessionStorage.getItem('applyflow-connect-draft');
-            if (saved) {
+            if (saved && data.identity && message !== 'Signed in.') {
               const d = JSON.parse(saved);
+              if (d.identity !== data.identity) throw new Error();
               setFields(d.fields);
               setKind(d.kind);
               setOverrides(d.overrides);
@@ -189,7 +197,7 @@ export default function Workspace() {
     setNotice(null);
   }
   const template = overrides[kind] || snap.templates[kind];
-  const message = render(template, fields, kind);
+  const message = render(template, fields, kind, snap.profile);
   async function startReview() {
     await act(async () => {
       const draft = {
@@ -249,14 +257,20 @@ export default function Workspace() {
       try {
         sessionStorage.setItem(
           'applyflow-connect-draft',
-          JSON.stringify({ fields, kind, overrides, applied }),
+          JSON.stringify({
+            identity: snap.identity,
+            fields,
+            kind,
+            overrides,
+            applied,
+          }),
         );
       } catch {}
       window.location.assign(url);
     });
   }
   function replace() {
-    if (!snap.account) {
+    if (!snap.identity) {
       navigate('Settings');
       setNotice({
         text: 'Connect Gmail to manage your private résumé.',
@@ -327,6 +341,52 @@ export default function Workspace() {
       </div>
     );
   }
+  if (!ready || !snap.identity) {
+    return (
+      <main className="signin-page">
+        <section className="signin-card">
+          <div className="brand">
+            <span>
+              <Send size={21} />
+            </span>
+            ApplyFlow
+          </div>
+          <h1>Sign in to ApplyFlow</h1>
+          <p>
+            Prepare outreach emails, review your résumé attachment, and track
+            messages in your own workspace.
+          </p>
+          {notice && (
+            <p role={notice.error ? 'alert' : 'status'}>{notice.text}</p>
+          )}
+          {ready && !snap.configured && (
+            <p role="status">Google sign-in is awaiting configuration.</p>
+          )}
+          <button
+            className="primary"
+            disabled={busy || !ready || !snap.configured}
+            onClick={() =>
+              void act(async () => {
+                const r = await post<{ url: string }>('auth/login');
+                window.location.assign(r.url);
+              })
+            }
+          >
+            {!ready
+              ? 'Loading…'
+              : busy
+                ? 'Connecting…'
+                : 'Continue with Google'}{' '}
+            <ArrowRight size={16} />
+          </button>
+          <small>
+            Your first sign-in creates your workspace. Connect Gmail separately
+            when you want to send.
+          </small>
+        </section>
+      </main>
+    );
+  }
   return (
     <div className="workspace">
       <a className="skip" href="#main">
@@ -353,9 +413,11 @@ export default function Workspace() {
           ))}
         </nav>
         <div className="profile">
-          <span className="avatar">SG</span>
+          <span className="avatar">
+            {snap.profile.name.slice(0, 1).toUpperCase()}
+          </span>
           <div>
-            <strong>Sanskar Gupta</strong>
+            <strong>{snap.profile.name}</strong>
             <small>Personal workspace</small>
           </div>
         </div>
@@ -407,8 +469,10 @@ export default function Workspace() {
               e.target.value = '';
               if (!f) return;
               void act(async () => {
-                if (f.size > 8 * 1024 * 1024)
-                  throw new Error('Choose a PDF of 8 MB or less.');
+                if (f.size > snap.maxPdf)
+                  throw new Error(
+                    'Choose a PDF of ' + snap.maxPdf / 1048576 + ' MB or less.',
+                  );
                 await request('resume', {
                   method: 'PUT',
                   headers: {
@@ -537,6 +601,7 @@ export default function Workspace() {
                 <Preview
                   message={message}
                   to={fields.recipient}
+                  sender={snap.profile.name}
                   from={snap.account}
                   file={snap.resume}
                   editing={editing}
@@ -552,6 +617,7 @@ export default function Workspace() {
                 <Editor
                   key={kind}
                   kind={kind}
+                  original={snap.defaults[kind]}
                   saved={snap.templates[kind]}
                   busy={busy}
                   save={(t) =>
@@ -639,6 +705,28 @@ export default function Workspace() {
             <div className="narrow stack">
               <section className="panel">
                 <div className="panel-title">
+                  <LockKeyhole />
+                  <h2>Signed-in account</h2>
+                </div>
+                <div className="settings-body">
+                  <p>{snap.identity}</p>
+                  <button
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await post('auth/signout');
+                        sessionStorage.removeItem('applyflow-connect-draft');
+                        window.location.replace('/');
+                      })
+                    }
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </section>
+              <section className="panel">
+                <div className="panel-title">
                   <Mail />
                   <h2>Sending account</h2>
                 </div>
@@ -691,7 +779,7 @@ export default function Workspace() {
                 </div>
                 <div className="settings-body">
                   {attachment()}
-                  {snap.account && snap.resume && (
+                  {snap.resume && (
                     <a
                       className="info-link"
                       href="/api/resume"
@@ -702,8 +790,8 @@ export default function Workspace() {
                     </a>
                   )}
                   <p>
-                    <LockKeyhole size={14} /> Stored on this device. Maximum PDF
-                    size is 8 MB.
+                    <LockKeyhole size={14} /> Private to your workspace. Maximum
+                    PDF size is {snap.maxPdf / 1048576} MB.
                   </p>
                 </div>
               </section>

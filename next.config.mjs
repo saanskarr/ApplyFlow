@@ -1,5 +1,8 @@
 const config = {
   poweredByHeader: false,
+  outputFileTracingExcludes: {
+    '/*': ['./private-resume/**/*', './.data/**/*', './.env*'],
+  },
   logging: { incomingRequests: false },
   devIndicators: false,
   async headers() {

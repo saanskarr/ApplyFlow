@@ -12,3 +12,4 @@ coverage/
 *.pem
 client_secret*.json
 credentials*.json
+.vercel/

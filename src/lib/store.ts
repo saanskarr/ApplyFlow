@@ -1,5 +1,6 @@
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { query, hosted } from './database.ts';
+import { defaults as ownerDefaults, ownerProfile } from './owner-profile.ts';
 import path from 'node:path';
 import {
   createHash,
@@ -20,84 +21,67 @@ export const digest = (v: string | Buffer) =>
 export const nonce = () => randomBytes(32).toString('base64url');
 export const owner = () =>
   (process.env.OWNER_EMAIL || 'local').toLowerCase().trim();
-let connection: DatabaseSync | undefined;
-export function db() {
-  if (connection) return connection;
-  mkdirSync('.data', { recursive: true, mode: 0o700 });
-  const d = new DatabaseSync('.data/workspace.sqlite');
-  chmodSync('.data/workspace.sqlite', 0o600);
-  d.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-    CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, owner TEXT, expires INTEGER, state TEXT, verifier TEXT, stateUntil INTEGER, tokens TEXT, email TEXT);
-    CREATE TABLE IF NOT EXISTS templates (owner TEXT, kind TEXT, subject TEXT, body TEXT, PRIMARY KEY(owner,kind));
-    CREATE TABLE IF NOT EXISTS resumes (owner TEXT PRIMARY KEY, name TEXT, bytes BLOB);
-    CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, session TEXT, fingerprint TEXT, expires INTEGER);
-    CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, owner TEXT, kind TEXT, recipient TEXT, role TEXT, company TEXT, at INTEGER, status TEXT, gmailId TEXT);
-    CREATE INDEX IF NOT EXISTS activity_by_owner ON activity(owner, at);`);
-  connection = d;
-  return d;
-}
-export function transaction<T>(f: () => T): T {
-  const d = db();
-  d.exec('BEGIN IMMEDIATE');
-  try {
-    const result = f();
-    d.exec('COMMIT');
-    return result;
-  } catch (e) {
-    d.exec('ROLLBACK');
-    throw e;
-  }
-}
-export function newSession() {
+export async function newSession(
+  workspace = 'anonymous',
+  identity: string | null = null,
+  tokens: Tokens | null = null,
+) {
   const cookie = nonce(),
-    id = digest(cookie);
-  const now = Date.now();
-  db().prepare('DELETE FROM sessions WHERE expires <= ?').run(now);
-  db().prepare('DELETE FROM reviews WHERE expires <= ?').run(now);
-  db()
-    .prepare('INSERT INTO sessions(id, owner, expires) VALUES(?,?,?)')
-    .run(id, owner(), now + 7 * 86400000);
+    id = digest(cookie),
+    now = Date.now();
+  await query('DELETE FROM sessions WHERE expires <= ?', now);
+  await query('DELETE FROM reviews WHERE expires <= ?', now);
+  await query(
+    'INSERT INTO sessions(id,owner,expires,email,tokens) VALUES(?,?,?,?,?)',
+    id,
+    workspace,
+    now + (identity ? 7 * 86400000 : 600000),
+    identity,
+    tokens ? seal(tokens, id) : null,
+  );
   return cookie;
 }
 export type Session = {
   id: string;
+  owner: string;
   email: string | null;
   tokens: string | null;
 };
-export function session(cookie: string | undefined): Session | undefined {
+export async function session(
+  cookie: string | undefined,
+): Promise<Session | undefined> {
   if (!cookie) return;
-  return db()
-    .prepare(
-      'SELECT id,email,tokens FROM sessions WHERE id=? AND owner=? AND expires>?',
-    )
-    .get(digest(cookie), owner(), Date.now()) as Session | undefined;
+  const [row] = await query(
+    'SELECT id,owner,email,tokens FROM sessions WHERE id=? AND expires>?',
+    digest(cookie),
+    Date.now(),
+  );
+  return row as Session | undefined;
 }
-export function history(): Activity[] {
-  return db()
-    .prepare(
-      "SELECT id, kind,recipient,role,company,at,CASE WHEN status='pending' AND at<? THEN 'uncertain' ELSE status END AS status,gmailId FROM activity WHERE owner=? ORDER BY at DESC LIMIT 200",
-    )
-    .all(Date.now() - 60000, owner()) as Activity[];
+export function baseline(s: Session) {
+  return s.owner === owner()
+    ? { defaults: ownerDefaults, profile: ownerProfile }
+    : { defaults, profile: { name: s.email! } };
 }
-export function templates() {
-  // Adopt templates written before the owner configured Google for the first time.
-  if (
-    owner() !== 'local' &&
-    db().prepare("SELECT 1 FROM templates WHERE owner='local' LIMIT 1").get()
-  ) {
-    transaction(() => {
-      db()
-        .prepare(
-          "INSERT OR IGNORE INTO templates SELECT ?,kind,subject,body FROM templates WHERE owner='local'",
-        )
-        .run(owner());
-      db().prepare("DELETE FROM templates WHERE owner='local'").run();
-    });
+export async function history(workspace: string): Promise<Activity[]> {
+  return (await query(
+    "SELECT id,kind,recipient,role,company,at,CASE WHEN status='pending' AND at<? THEN 'uncertain' ELSE status END AS status,gmailId FROM activity WHERE owner=? ORDER BY at DESC LIMIT 200",
+    Date.now() - 60000,
+    workspace,
+  )) as Activity[];
+}
+export async function templates(s: Session) {
+  if (s.owner === owner() && owner() !== 'local') {
+    await query(
+      "INSERT OR IGNORE INTO templates SELECT ?,kind,subject,body FROM templates WHERE owner='local'",
+      s.owner,
+    );
   }
-  const result = { ...defaults };
-  for (const row of db()
-    .prepare('SELECT kind,subject,body FROM templates WHERE owner=?')
-    .all(owner())) {
+  const result = { ...baseline(s).defaults };
+  for (const row of await query(
+    'SELECT kind,subject,body FROM templates WHERE owner=?',
+    s.owner,
+  )) {
     result[row.kind as Kind] = {
       subject: String(row.subject),
       body: String(row.body),
@@ -105,30 +89,39 @@ export function templates() {
   }
   return result;
 }
-export function saveTemplate(kind: Kind, t: Template) {
-  db()
-    .prepare('INSERT OR REPLACE INTO templates VALUES(?,?,?,?)')
-    .run(owner(), kind, t.subject, t.body);
+export async function saveTemplate(workspace: string, kind: Kind, t: Template) {
+  await query(
+    'INSERT OR REPLACE INTO templates VALUES(?,?,?,?)',
+    workspace,
+    kind,
+    t.subject,
+    t.body,
+  );
 }
-export const maxPdf = 8 * 1024 * 1024;
+export const maxPdf = (hosted() ? 4 : 8) * 1024 * 1024;
 export function validatePdf(bytes: Buffer) {
   if (bytes.length > maxPdf)
-    throw new InputError('Choose a PDF of 8 MB or less.', 413);
+    throw new InputError(
+      'Choose a PDF of ' + maxPdf / 1048576 + ' MB or less.',
+      413,
+    );
   if (
     !bytes.subarray(0, 5).equals(Buffer.from('%PDF-')) ||
     !bytes.subarray(-1024).includes(Buffer.from('%%EOF'))
   )
     throw new InputError('The file does not appear to be a complete PDF.');
 }
-export function resume() {
-  const row = db()
-    .prepare('SELECT name,bytes FROM resumes WHERE owner=?')
-    .get(owner());
+export async function resume(workspace: string) {
+  const [row] = await query(
+    'SELECT name,bytes FROM resumes WHERE owner=?',
+    workspace,
+  );
   if (row)
     return {
       name: String(row.name),
       bytes: Buffer.from(row.bytes as Uint8Array),
     };
+  if (hosted() || workspace !== owner()) return null;
   try {
     const bytes = readFileSync(
       path.resolve('private-resume/Sanskar_Resume.pdf'),
@@ -140,16 +133,23 @@ export function resume() {
     throw e;
   }
 }
-export function saveResume(name: string, bytes: Buffer) {
+export async function saveResume(
+  workspace: string,
+  name: string,
+  bytes: Buffer,
+) {
   validatePdf(bytes);
   const safeName = name
     .replace(/[^A-Za-z0-9 ._-]/g, '_')
     .slice(0, 100)
     .replace(/\.pdf$/i, '')
     .trim();
-  db()
-    .prepare('INSERT OR REPLACE INTO resumes VALUES(?,?,?)')
-    .run(owner(), (safeName || 'Resume') + '.pdf', bytes);
+  await query(
+    'INSERT OR REPLACE INTO resumes VALUES(?,?,?)',
+    workspace,
+    (safeName || 'Resume') + '.pdf',
+    bytes,
+  );
 }
 export type Tokens = { access: string; refresh: string; expires: number };
 function key() {
@@ -161,7 +161,10 @@ export function configured() {
   return !!(
     process.env.GOOGLE_CLIENT_ID &&
     process.env.GOOGLE_CLIENT_SECRET &&
-    process.env.OWNER_EMAIL &&
+    (!hosted() ||
+      (process.env.APP_ORIGIN &&
+        process.env.TURSO_DATABASE_URL &&
+        process.env.TURSO_AUTH_TOKEN)) &&
     /^[a-f0-9]{64}$/i.test(process.env.TOKEN_KEY || '')
   );
 }

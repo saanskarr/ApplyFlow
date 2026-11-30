@@ -1,0 +1,10 @@
+.env*
+.data/
+private-resume/
+*.pdf
+*.pem
+client_secret*.json
+credentials*.json
+.git/
+.next/
+node_modules/

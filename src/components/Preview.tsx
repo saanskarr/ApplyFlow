@@ -1,6 +1,7 @@
 import { Eye, Paperclip, PencilLine, Mail, X } from 'lucide-react';
 import type { Template } from '../lib/templates';
 export function Preview({
+  sender,
   message,
   to,
   from,
@@ -8,6 +9,7 @@ export function Preview({
   editing,
   onEdit,
 }: {
+  sender: string;
   message: Template;
   to: string;
   from: string | null;
@@ -33,9 +35,9 @@ export function Preview({
       </header>
       <div className="paper">
         <div className="paper-head">
-          <div className="avatar">SG</div>
+          <div className="avatar">{sender.slice(0, 1).toUpperCase()}</div>
           <div>
-            <strong>Sanskar Gupta</strong>
+            <strong>{sender}</strong>
             <small>{from || 'Sender'}</small>
           </div>
           <Mail className="paper-mail" size={17} />

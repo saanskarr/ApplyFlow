@@ -8,13 +8,7 @@ import {
   RotateCcw,
   CornerUpLeft,
 } from 'lucide-react';
-import {
-  defaults,
-  labels,
-  tokens,
-  type Kind,
-  type Template,
-} from '../lib/templates';
+import { labels, tokens, type Kind, type Template } from '../lib/templates';
 
 export function Selector({
   kind,
@@ -97,12 +91,14 @@ export function TemplateInputs({
   );
 }
 export function Editor({
+  original,
   kind,
   saved,
   save,
   busy,
 }: {
   kind: Kind;
+  original: Template;
   saved: Template;
   save: (t: Template) => void;
   busy: boolean;
@@ -125,7 +121,7 @@ export function Editor({
         <button
           type="button"
           className="secondary"
-          onClick={() => setValue(defaults[kind])}
+          onClick={() => setValue(original)}
         >
           <RotateCcw size={15} /> Restore default text
         </button>

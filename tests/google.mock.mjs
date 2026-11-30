@@ -37,7 +37,11 @@ export function googleMock() {
       });
     }
     if (url === 'https://www.googleapis.com/oauth2/v2/userinfo')
-      return Response.json({ email: flags.email, verified_email: true });
+      return Response.json({
+        id: 'google-id-' + flags.email,
+        email: flags.email,
+        verified_email: true,
+      });
     if (url === 'https://oauth2.googleapis.com/revoke')
       return new Response(null, { status: 200 });
     if (

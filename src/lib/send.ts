@@ -1,40 +1,36 @@
+import { query, transaction } from './database.ts';
 import { InputError, type Draft } from './templates.ts';
-import {
-  db,
-  digest,
-  nonce,
-  owner,
-  resume,
-  transaction,
-  type Session,
-} from './store.ts';
+import { digest, nonce, resume, type Session } from './store.ts';
 import { accessToken, gmailSend, mime } from './gmail.ts';
 
-function attachment() {
-  const file = resume();
+async function attachment(workspace: string) {
+  const file = await resume(workspace);
   if (!file) throw new InputError('Add a private PDF résumé in Settings.', 409);
   return file;
 }
-function fingerprint(d: Draft, f: ReturnType<typeof attachment>) {
+function fingerprint(d: Draft, f: Awaited<ReturnType<typeof attachment>>) {
   return digest(JSON.stringify([d, f.name, digest(f.bytes)]));
 }
-function eligible(d: Draft) {
+async function eligible(workspace: string, d: Draft) {
   const now = Date.now();
-  const match = db()
-    .prepare(
-      "SELECT status FROM activity WHERE owner=? AND lower(recipient)=lower(?) AND lower(role)=lower(?) AND kind=? AND status!='failed' AND at>? ORDER BY at DESC LIMIT 1",
-    )
-    .get(owner(), d.recipient, d.role, d.kind, now - 86400000);
+  const [match] = await query(
+    "SELECT status FROM activity WHERE owner=? AND lower(recipient)=lower(?) AND lower(role)=lower(?) AND kind=? AND status!='failed' AND at>? ORDER BY at DESC LIMIT 1",
+    workspace,
+    d.recipient,
+    d.role,
+    d.kind,
+    now - 86400000,
+  );
   if (match)
     throw new InputError(
       'This email type was already sent or attempted for this recipient and role in the last 24 hours. Check Activity and Gmail Sent.',
       409,
     );
-  const stats = db()
-    .prepare(
-      'SELECT count(*) AS n, max(at) AS last FROM activity WHERE owner=? AND at>?',
-    )
-    .get(owner(), now - 86400000)!;
+  const [stats] = await query(
+    'SELECT count(*) AS n, max(at) AS last FROM activity WHERE owner=? AND at>?',
+    workspace,
+    now - 86400000,
+  );
   if (Number(stats.n) >= 20)
     throw new InputError(
       'The limit of 20 attempts in 24 hours has been reached.',
@@ -43,24 +39,28 @@ function eligible(d: Draft) {
   if (Number(stats.last) > now - 10000)
     throw new InputError('Wait 10 seconds between sending attempts.', 429);
 }
-export function review(s: Session, d: Draft) {
-  const file = attachment();
-  eligible(d);
+export async function review(s: Session, d: Draft) {
+  const file = await attachment(s.owner);
+  await eligible(s.owner, d);
   const id = nonce();
-  db()
-    .prepare('INSERT INTO reviews VALUES(?,?,?,?)')
-    .run(id, s.id, fingerprint(d, file), Date.now() + 600000);
+  await query(
+    'INSERT INTO reviews VALUES(?,?,?,?)',
+    id,
+    s.id,
+    fingerprint(d, file),
+    Date.now() + 600000,
+  );
   return { id, attachment: file.name };
 }
 export async function send(s: Session, d: Draft, id: string) {
-  const file = attachment(),
+  const file = await attachment(s.owner),
     hash = fingerprint(d, file);
-  const prior = transaction(() => {
-    const ticket = db()
-      .prepare(
-        'SELECT fingerprint,expires FROM reviews WHERE id=? AND session=?',
-      )
-      .get(id, s.id);
+  const prior = await transaction(async () => {
+    const [ticket] = await query(
+      'SELECT fingerprint,expires FROM reviews WHERE id=? AND session=?',
+      id,
+      s.id,
+    );
     if (
       !ticket ||
       ticket.fingerprint !== hash ||
@@ -70,19 +70,28 @@ export async function send(s: Session, d: Draft, id: string) {
         'The review expired or the email or PDF changed. Review again.',
         409,
       );
-    const row = db()
-      .prepare('SELECT status,gmailId FROM activity WHERE id=? AND owner=?')
-      .get(id, owner());
+    const [row] = await query(
+      'SELECT status,gmailId FROM activity WHERE id=? AND owner=?',
+      id,
+      s.owner,
+    );
     if (row?.status === 'sent') return String(row.gmailId);
     if (row)
       throw new InputError(
         'This review has already been used. Check Activity before continuing.',
         409,
       );
-    eligible(d);
-    db()
-      .prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,'pending',NULL)")
-      .run(id, owner(), d.kind, d.recipient, d.role, d.company, Date.now());
+    await eligible(s.owner, d);
+    await query(
+      "INSERT INTO activity VALUES(?,?,?,?,?,?,?,'pending',NULL)",
+      id,
+      s.owner,
+      d.kind,
+      d.recipient,
+      d.role,
+      d.company,
+      Date.now(),
+    );
   });
   if (prior) return prior;
   let submitted = false;
@@ -115,14 +124,20 @@ export async function send(s: Session, d: Draft, id: string) {
     const result = await response.json();
     if (typeof result.id !== 'string' || !result.id.trim())
       throw new Error('Missing acknowledgement');
-    db()
-      .prepare("UPDATE activity SET status='sent',gmailId=? WHERE id=?")
-      .run(result.id, id);
+    await query(
+      "UPDATE activity SET status='sent',gmailId=? WHERE id=? AND owner=?",
+      result.id,
+      id,
+      s.owner,
+    );
     return result.id as string;
   } catch (e) {
-    db()
-      .prepare('UPDATE activity SET status=? WHERE id=?')
-      .run(submitted ? 'uncertain' : 'failed', id);
+    await query(
+      'UPDATE activity SET status=? WHERE id=? AND owner=?',
+      submitted ? 'uncertain' : 'failed',
+      id,
+      s.owner,
+    );
     if (submitted)
       throw new InputError(
         'Delivery is unconfirmed. Check Gmail Sent before taking further action.',

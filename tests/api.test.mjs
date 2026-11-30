@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { api } from '../src/lib/api.ts';
-import { db } from '../src/lib/store.ts';
-import { defaults } from '../src/lib/templates.ts';
+import { db } from '../src/lib/database.ts';
+import { defaults } from '../src/lib/owner-profile.ts';
 import {
   googleMock,
   configureFakeAccount,
@@ -62,8 +62,8 @@ const draft = {
   body: 'An edited email.',
 };
 const delivered = () => google.calls.filter((c) => c.url.endsWith('/send'));
-async function authorize() {
-  return new URL((await (await call('auth/google', 'POST', {})).json()).url);
+async function authorize(action = 'auth/login') {
+  return new URL((await (await call(action, 'POST', {})).json()).url);
 }
 async function complete(url) {
   return call(
@@ -80,6 +80,7 @@ async function login() {
   await call('session');
   const u = await authorize();
   await complete(u);
+  await complete(await authorize('auth/google'));
 }
 function clearAttempts() {
   db().prepare('DELETE FROM activity').run();
@@ -96,8 +97,7 @@ test('local origin, session, auth and private file boundaries', async () => {
   );
   assert.equal((await call('resume')).status, 401);
   const s = await call('session');
-  assert.match(s.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
-  assert.equal((await s.json()).account, null);
+  assert.deepEqual(await s.json(), { identity: null, configured: true });
   assert.equal((await call('resume')).status, 401);
   assert.equal(
     (
@@ -134,15 +134,16 @@ test('OAuth state is single use; partial consent, wrong account, cancellation ar
     /cancelled/,
   );
   assert.match((await complete(url)).headers.get('location'), /expired/);
+  await complete(await authorize());
   google.flags.email = 'other@example.test';
   assert.match(
-    (await complete(await authorize())).headers.get('location'),
-    /OWNER_EMAIL/,
+    (await complete(await authorize('auth/google'))).headers.get('location'),
+    /same/,
   );
   google.flags.email = ownerEmail;
   google.flags.scope = 'email';
   assert.match(
-    (await complete(await authorize())).headers.get('location'),
+    (await complete(await authorize('auth/google'))).headers.get('location'),
     /permission/,
   );
   google.flags.scope = 'https://www.googleapis.com/auth/gmail.send';
@@ -156,7 +157,7 @@ test('connect, edit templates independently, private upload, replace and preview
   assert.equal(s.account, ownerEmail);
   assert.ok(!JSON.stringify(s).includes('mock-access'));
   const row = db()
-    .prepare('SELECT tokens FROM sessions WHERE email=?')
+    .prepare('SELECT tokens FROM sessions WHERE email=? AND tokens IS NOT NULL')
     .get(ownerEmail);
   assert.ok(row.tokens && !row.tokens.includes('mock-refresh'));
   assert.equal(
@@ -295,8 +296,56 @@ test('daily send limit and logout remove access', async () => {
   assert.equal((await call('review', 'POST', draft)).status, 429);
   const authorized = cookie;
   assert.equal((await call('auth/logout', 'POST', {})).status, 200);
+  assert.equal((await call('resume')).status, 200);
+  assert.equal((await call('auth/signout', 'POST', {})).status, 200);
   assert.equal((await call('resume')).status, 401);
   cookie = authorized;
   assert.equal((await call('history')).status, 401);
   assert.ok(google.calls.some((c) => c.url.endsWith('/revoke')));
+});
+
+test('independent Google signups isolate sessions, templates, attachments and history', async () => {
+  google.flags.email = ownerEmail;
+  await complete(await authorize());
+  const ownerCookie = cookie;
+  const existing = await (await call('session')).json();
+  assert.equal(existing.profile.name, 'Sanskar Gupta');
+  cookie = '';
+  google.flags.email = 'visitor@example.test';
+  const signIn = await authorize();
+  assert.ok(!signIn.searchParams.get('scope').includes('gmail'));
+  await complete(signIn);
+  const guestCookie = cookie;
+  const guest = await (await call('session')).json();
+  assert.equal(guest.identity, 'visitor@example.test');
+  assert.equal(guest.account, null);
+  assert.equal(guest.resume, null);
+  assert.deepEqual(guest.history, []);
+  assert.ok(!JSON.stringify(guest).includes('Wheeltrix'));
+  assert.ok(!JSON.stringify(guest).includes('Sanskar'));
+  assert.equal((await call('resume')).status, 404);
+  await call('templates', 'POST', {
+    kind: 'cold',
+    subject: 'Visitor only',
+    body: 'Visitor message',
+  });
+  assert.equal((await call('review', 'POST', draft)).status, 401);
+  await call('resume', 'PUT', pdf, {
+    'content-type': 'application/pdf',
+    'x-file-name': 'visitor.pdf',
+  });
+  cookie = ownerCookie;
+  const current = await (await call('session')).json();
+  assert.deepEqual(existing.templates, current.templates);
+  assert.equal(current.resume, existing.resume);
+  cookie = guestCookie;
+  await call('auth/signout', 'POST', {});
+  cookie = ownerCookie;
+  assert.equal((await (await call('session')).json()).identity, ownerEmail);
+  cookie = '';
+  await complete(await authorize());
+  assert.equal(
+    (await (await call('session')).json()).templates.cold.subject,
+    'Visitor only',
+  );
 });

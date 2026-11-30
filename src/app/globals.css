@@ -926,3 +926,36 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+.signin-page {
+  display: grid;
+  min-height: 100svh;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+.signin-card {
+  width: min(100%, 440px);
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 16px;
+  padding: clamp(24px, 5vw, 40px);
+  display: grid;
+  gap: 18px;
+}
+.signin-card .brand {
+  height: auto;
+  padding: 0;
+  margin-bottom: 16px;
+}
+.signin-card h1 {
+  font-size: 30px;
+}
+.signin-card p,
+.signin-card small {
+  color: var(--muted);
+  line-height: 1.55;
+}
+.profile strong {
+  overflow-wrap: anywhere;
+}

@@ -1,9 +1,10 @@
+import { defaults, ownerProfile } from '../src/lib/owner-profile.ts';
+const render = (t, f, k) => renderForProfile(t, f, k, ownerProfile);
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  defaults,
   emptyFields,
-  render,
+  render as renderForProfile,
   validateDraft,
   validateText,
   email,

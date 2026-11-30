@@ -1,5 +1,7 @@
+import { query, hosted } from './database.ts';
 import { authorize, callback, disconnect, origin } from './gmail.ts';
 import {
+  baseline,
   configured,
   history,
   maxPdf,
@@ -27,7 +29,11 @@ const securityHeaders = {
   'Referrer-Policy': 'no-referrer',
 };
 const cookie = (id: string) =>
-  cookieName + '=' + id + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800';
+  cookieName +
+  '=' +
+  id +
+  '; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' +
+  (hosted() ? '; Secure' : '');
 function json(
   data: unknown,
   status = 200,
@@ -89,7 +95,7 @@ export async function api(req: Request) {
       url.origin !== origin ||
       req.headers.get('host') !== new URL(origin).host
     )
-      throw new InputError('Open ApplyFlow at http://localhost:3000.', 403);
+      throw new InputError('Open the configured ApplyFlow address.', 403);
     const callbackRequest = req.method === 'GET' && action === 'auth/callback';
     if (
       !callbackRequest &&
@@ -102,14 +108,12 @@ export async function api(req: Request) {
       ?.split(/;\s*/)
       .find((c) => c.startsWith(cookieName + '='))
       ?.slice(cookieName.length + 1);
-    const s = session(rawCookie);
+    const s = await session(rawCookie);
     if (callbackRequest) {
       if (!s) return redirect('Session expired. Connect again.');
       try {
-        return redirect(
-          'Gmail connected.',
-          await callback(s, url.searchParams),
-        );
+        const result = await callback(s, url.searchParams);
+        return redirect(result.message, result.cookie);
       } catch (e) {
         return redirect(
           e instanceof InputError
@@ -121,44 +125,51 @@ export async function api(req: Request) {
     if (req.method === 'GET' && action === 'session') {
       if (req.headers.get('x-applyflow') !== 'workspace')
         throw new InputError('Open the workspace to start a session.', 403);
-      const id = s ? null : newSession();
-      return json(
-        {
-          account: s?.email || null,
-          configured: configured(),
-          templates: templates(),
-          resume: resume()?.name || null,
-          history: s?.email ? history() : [],
-        },
-        200,
-        id ? { 'Set-Cookie': cookie(id) } : {},
-      );
+      if (!s?.email) return json({ identity: null, configured: configured() });
+      return json({
+        identity: s.email,
+        account: s.tokens ? s.email : null,
+        configured: configured(),
+        ...baseline(s),
+        templates: await templates(s),
+        resume: (await resume(s.owner))?.name || null,
+        history: await history(s.owner),
+        maxPdf,
+      });
     }
-    if (!s)
-      throw new InputError(
-        'Refresh the workspace to start a new session.',
-        401,
-      );
+    if (req.method === 'POST' && action === 'auth/login') {
+      if (!configured())
+        throw new InputError(
+          'Sign-in is not configured on this deployment.',
+          503,
+        );
+      const id = await newSession();
+      const temp = await session(id);
+      return json({ url: await authorize(temp!, 'login') }, 200, {
+        'Set-Cookie': cookie(id),
+      });
+    }
+    if (!s?.email)
+      throw new InputError('Sign in to access your workspace.', 401);
     if (req.method === 'POST' && action === 'auth/google')
-      return json({ url: authorize(s) });
+      return json({ url: await authorize(s, 'gmail') });
+    if (req.method === 'POST' && action === 'auth/signout') {
+      await query('DELETE FROM sessions WHERE id=?', s.id);
+      return json({ ok: true }, 200, {
+        'Set-Cookie': cookie('').replace('Max-Age=604800', 'Max-Age=0'),
+      });
+    }
+    if (req.method === 'POST' && action === 'auth/logout')
+      return json({ revoked: await disconnect(s) });
     if (req.method === 'POST' && action === 'templates') {
       const data = await payload(req);
-      saveTemplate(kindOf(data.kind), validateText(data, true));
+      await saveTemplate(s.owner, kindOf(data.kind), validateText(data, true));
       return json({ ok: true });
     }
-    if (!s.email || !s.tokens)
-      throw new InputError(
-        'Connect your Gmail account in Settings first.',
-        401,
-      );
-    if (req.method === 'POST' && action === 'auth/logout') {
-      const revoked = await disconnect(s);
-      return json({ revoked }, 200, { 'Set-Cookie': cookie(newSession()) });
-    }
     if (req.method === 'GET' && action === 'history')
-      return json({ history: history() });
+      return json({ history: await history(s.owner) });
     if (req.method === 'GET' && action === 'resume') {
-      const f = resume();
+      const f = await resume(s.owner);
       if (!f) throw new InputError('No résumé attached.', 404);
       return new Response(new Uint8Array(f.bytes), {
         headers: {
@@ -172,16 +183,22 @@ export async function api(req: Request) {
     if (req.method === 'PUT' && action === 'resume') {
       if (req.headers.get('content-type') !== 'application/pdf')
         throw new InputError('Upload a PDF document.', 415);
-      saveResume(
+      await saveResume(
+        s.owner,
         req.headers.get('x-file-name') || 'Resume.pdf',
         await bytes(req, maxPdf),
       );
-      return json({ name: resume()!.name });
+      return json({ name: (await resume(s.owner))!.name });
     }
     if (req.method === 'POST' && (action === 'review' || action === 'send')) {
+      if (!s.tokens)
+        throw new InputError(
+          'Connect your own Gmail account in Settings before sending.',
+          401,
+        );
       const data = await payload(req),
         draft = validateDraft(data);
-      if (action === 'review') return json(review(s, draft));
+      if (action === 'review') return json(await review(s, draft));
       if (data.confirmed !== true)
         throw new InputError('Confirm this email before sending.');
       return json({

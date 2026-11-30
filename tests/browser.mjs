@@ -86,6 +86,12 @@ try {
     return route.abort();
   });
   await page.goto(origin);
+  await page.getByRole('button', { name: 'Continue with Google' }).waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'Compose', exact: true }).count(),
+    0,
+  );
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
   await page.getByRole('button', { name: 'Gmail disconnected' }).waitFor();
   assert.equal(
     await page.getByLabel('Recipient email').getAttribute('required'),
