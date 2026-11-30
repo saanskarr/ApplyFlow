@@ -1,66 +1,69 @@
 # ApplyFlow
 
-A private job outreach workspace for each person who signs in with Google. Compose a cold introduction or an application follow-up, review the final message and attached PDF, then explicitly confirm one Gmail send.
+ApplyFlow is a private workspace for job outreach. Draft a cold introduction or follow up on an application, see exactly what the recipient will receive, and send it through your own Gmail account with your résumé attached.
+
+**[Open the live app ↗](https://applyflow-sanskar.vercel.app)** · [Screenshots](#screenshots) · [Run locally](#run-locally) · [Deployment](#deploy-to-vercel) · [Tests](#tests)
+
+![ApplyFlow composer with a Python backend role on the left and the personalized email preview on the right](docs/screenshots/compose.png)
+
+## Try it
+
+1. Choose **Continue with Google** to open your own workspace. You can explore the composer and edit templates as soon as you sign in.
+2. Choose **Cold Outreach** for a first introduction or **Application Follow-up** if you have already applied. Enter a recipient and role. For a broader introduction, keep **General opportunities** or enter several roles. A name, company, date or personal note can personalize the message further.
+3. In **Settings**, upload your PDF and choose **Connect Gmail** when you’re ready to send. The sign-in and Gmail permissions are separate. Each account has its own résumé, saved templates and activity.
+4. Choose **Review email** to check the sender, recipient, subject, body and attachment. **Back to draft** lets you revise it. **Confirm and send** submits that message to Gmail.
+
+## Screenshots
+
+These captures use a sample account, fictional recipient and test PDF. Select either image to see it at full size.
+
+| Edit a reusable template | Review a single email |
+| --- | --- |
+| [![Application Follow-up editor showing subject and body placeholders](docs/screenshots/templates.png)](docs/screenshots/templates.png) | [![Final confirmation showing the sender, recipient, message and PDF filename](docs/screenshots/review.png)](docs/screenshots/review.png) |
+| Save a default subject and body for each email type. Choose **Edit draft** in the composer for a one-off change. | Check the rendered text and attachment together before sending. The review expires after ten minutes. |
+
+## How it works
+
+- **Personalization.** Placeholders such as `{{role}}`, `{{companyPhrase}}` and `{{customNote}}` update the live preview as you type. The original owner’s templates select from reviewed résumé details for data analysis, data science, ML, AI, Python backend and Python full-stack roles. Other accounts start with neutral copy they can edit. Uploading a PDF changes the attachment. [Owner profile](src/lib/owner-profile.ts) · [Template rendering](src/lib/templates.ts)
+- **Private workspaces.** Next.js route handlers resolve each request against a server-side session. Google OAuth uses one-time state and PKCE. Gmail tokens are encrypted server-side with AES-256-GCM. Résumé downloads require an authenticated session. [OAuth](src/lib/gmail.ts) · [Session and file storage](src/lib/store.ts)
+- **Delivery history.** A database transaction reserves a send before ApplyFlow calls Gmail. The duplicate guard covers the same recipient, role and email type for 24 hours. **Activity** shows the latest 200 attempts and Gmail’s message ID when available. If a request ends with **Unconfirmed**, check Gmail Sent before trying again. [Send logic](src/lib/send.ts)
 
 ## Run locally
 
-Use Node.js **24.14 or later in the 24.x line**, with npm. ApplyFlow uses Node's built-in SQLite driver. Run these commands from the repository root.
+Use Node.js **24.14 or later in the 24.x line** and npm. Local workspaces use Node’s built-in SQLite driver.
 
 ```sh
+git clone https://github.com/saanskarr/ApplyFlow.git
+cd ApplyFlow
 npm ci
 cp -n .env.example .env.local
-npm run dev
+openssl rand -hex 32
 ```
 
-Open [the workspace](http://localhost:3000). Choose **Continue with Google**. First sign-in creates a workspace automatically. Compose, Templates, Activity and private PDF uploads require that session. Gmail sending is a separate permission under Settings. On a fresh clone, add your PDF at `private-resume/Sanskar_Resume.pdf` (create the directory first), or connect Gmail and upload a PDF under Settings. The original local workspace already includes the primary résumé in that private directory. Port 3000 must be available.
+1. In Google Cloud, enable the **Gmail API**. Under **Google Auth Platform**, configure Branding, Audience and Data Access. ApplyFlow requests `openid` and `userinfo.email` for sign-in, and `gmail.send` when you connect Gmail. For an external app in Testing, add the Google account you’ll use for sending under **Audience → Test users**. [Enable Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) · [Google consent setup](https://developers.google.com/workspace/guides/configure-oauth-consent)
+2. Create a **Web application** OAuth client. Add `http://localhost:3000/api/auth/callback` under **Authorized redirect URIs**. The value must match exactly. [Google web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server)
+3. Fill in the server-side values in `.env.local`. Use the hex key from the command above for `TOKEN_KEY`. [Environment example](.env.example)
 
-To serve the production build locally, stop the dev server, then run `npm run build` and `npm start`. Use the exact hostname `localhost` for the UI and callback.
-
-## Connect your Google account
-
-1. Select or create a project in Google Cloud and enable the Gmail API. [Gmail API in Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
-2. In Google Auth Platform, configure Branding and Audience. For a personal Gmail account, select **External**, keep the app in **Testing**, and add your own Gmail address as a test user. Configure Data Access for `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/userinfo.email`. [Google OAuth configuration](https://developers.google.com/identity/protocols/oauth2/web-server)
-3. Create an OAuth client with application type **Web application**. Set the authorized JavaScript origin to `http://localhost:3000` and the authorized redirect URI to `http://localhost:3000/api/auth/callback`. Copy the client ID and client secret into the local environment file.
-4. Set all four values below in `.env.local`. Generate a random 64-character hex key with `openssl rand -hex 32` and paste it into `TOKEN_KEY`. Keep the file on this device and restrict its permissions with `chmod 600 .env.local`.
-5. Restart ApplyFlow. Sign in, then use **Settings → Connect Gmail** with the same Google account and grant sending permission. Settings should show that account when Google returns you to ApplyFlow.
-
-| Variable | Value |
+| Variable | Purpose |
 | --- | --- |
-| `GOOGLE_CLIENT_ID` | Web application's OAuth client ID |
-| `GOOGLE_CLIENT_SECRET` | Matching client secret |
-| `OWNER_EMAIL` | Original owner account for the verified Sanskar profile and local legacy data. Other Google accounts get independent, neutral templates. |
-| `TOKEN_KEY` | Stable, privately stored 32-byte encryption key encoded as hex |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Credentials from the Google web client |
+| `OWNER_EMAIL` | Google account that receives the original owner's reviewed profile and templates |
+| `TOKEN_KEY` | Stable, private 64-character hex key for Gmail token encryption |
 
-With an external app in Testing, Google generally expires refresh tokens after seven days when Gmail sending permission is requested. Reconnect in Settings when authorization expires. A Workspace administrator can also restrict consent. [Google refresh-token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration)
+Start the app with `npm run dev` and open [localhost:3000](http://localhost:3000). The local server expects this hostname and port. Sign in and upload your PDF under **Settings**. Local data is stored in `.data/`.
 
-## Deploy the sign-in page and workspace on Vercel
+## Deploy to Vercel
 
-1. Import the private GitHub repository into a Vercel Hobby project using the Next.js preset and Node 24. Pick a stable production domain. The public URL opens the sign-in page.
-2. Provision a free Turso database and connect it to **Production**. The integration supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. Tables are created on first use. The hosted app requires durable storage. [Turso on Vercel](https://vercel.com/marketplace/tursocloud/database)
-3. Set production environment variables `APP_ORIGIN` (the exact HTTPS origin without a trailing slash), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_EMAIL` and a fresh 64-hex-character `TOKEN_KEY`. Store secrets as sensitive variables. Keep production credentials separate from previews. Local sessions, uploaded documents and history stay local unless you explicitly migrate them.
-4. In your Google web client, add that HTTPS origin and the exact redirect URI `<APP_ORIGIN>/api/auth/callback`. Redeploy after changing Vercel environment variables.
-5. Open the link in a fresh browser. Sign in with Google to create an account without owner approval. A different Google account should see independent templates, an empty history and a prompt to upload its own résumé. The two OAuth flows request different scopes. In External/Testing mode, Google allows basic identity sign-in without listing the user, but restricts the optional Gmail sending grant to test users. For public Gmail sending, configure your Google OAuth audience for production and complete Google's applicable verification requirements. [Google audience rules](https://support.google.com/cloud/answer/15549945)
+1. Import the repository with the **Next.js** preset and select Node.js **24.x**. Choose a stable production domain.
+2. Connect a Turso database to the production environment. Confirm that `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are available to the app. ApplyFlow creates its tables on first use. [Turso integration](https://vercel.com/marketplace/tursocloud/database)
+3. Set the four variables from the table above in Vercel. Generate a separate production `TOKEN_KEY`. Set `APP_ORIGIN` to the exact HTTPS origin, with no trailing slash.
+4. Add `<APP_ORIGIN>/api/auth/callback` to the Google client’s **Authorized redirect URIs** and deploy. Redeploy after changing environment variables. Each hosted workspace starts with its own storage and accepts a PDF up to 4 MiB.
 
-## Compose and manage templates
+When Google’s external audience is in **Testing**, basic identity sign-in can work for visitors while Gmail sending is limited to listed test users. Gmail grants in this mode generally expire after seven days. For public sending, review Google’s production and verification requirements. [Google audience rules](https://support.google.com/cloud/answer/15549945)
 
-- Choose **Cold Outreach** or **Application Follow-up**. Both require one recipient and a role or outreach focus. Cold Outreach starts with **General opportunities**, covering data analysis, data science, ML, AI, Python backend and Python full-stack work. For a targeted introduction, replace that value with one title, several interests, or your own text. Follow-ups refer to the specific role you applied for. Add a name, company and note as needed. Follow-ups also accept an application date and require your confirmation that you applied. Each follow-up starts a new email.
-- The subject and body update as you type. **Edit draft** changes the subject/body template for the current message only. **Use saved template** clears that override. In **Templates**, edit and save each default independently. To reset, choose **Restore default text**, then **Save template**.
-- Supported placeholders are `{{greeting}}`, `{{role}}`, `{{companyPhrase}}`, `{{applicationDatePhrase}}`, `{{relevantHighlights}}`, `{{followupHighlights}}`, `{{customNote}}`, `{{senderName}}`, `{{github}}` `{{linkedin}}`, `{{outreachSubject}}` and `{{outreachInterest}}`. Unknown and unfinished tokens block sending.
-- In Sanskar's workspace, the role selects a short paragraph from reviewed résumé facts. Other accounts start with neutral templates and can supply their own experience in the editor. Data roles draw on Wheeltrix. AI roles draw on SigmaLearn AI and MovieMind. Frontend copy uses the primary résumé’s Next.js and React implementation. Backend copy includes the alternate résumé’s separate social media backend. Replacing the PDF changes the attachment. To change professional facts, update the reviewed text in `src/lib/templates.ts` or edit the draft before sending.
-- **Review email** displays the exact sender, recipient, subject, body and PDF filename. **Confirm and send** performs the send. Closing the dialog keeps the draft. The server verifies that the content and PDF still match the review.
-
-## Verify real OAuth and delivery
-
-1. Connect your own account and open **Settings → Preview private PDF**. Check the actual document you intend to send.
-2. Address a cold outreach draft to an inbox you control. Use a recognizable role and note. Open the review, cancel it, and verify that Gmail Sent has no new message.
-3. Review it again, check the full text and attachment, then select **Confirm and send** once. In **Activity**, check the recipient, role, timestamp, **Sent** status and Gmail message ID. Compare the subject and body in Gmail Sent. Open the receiving inbox and verify that the PDF opens. Gmail's acknowledgement and arrival in the recipient's inbox are separate checks. [Gmail sending guide](https://developers.google.com/workspace/gmail/api/guides/sending)
-4. Try the same template, recipient and role again within 24 hours to see the duplicate guard. To check refresh with real Google, keep the session signed in until the access token expires, then manually review and confirm another email to yourself with a different role. The server refreshes authorization when necessary.
-5. Disconnect in Settings. Disconnecting Gmail removes sending authorization while you remain signed in. **Sign out** ends this browser session and locks all workspace data. If Google was unreachable during disconnect, remove ApplyFlow in your Google Account’s third-party connections to finish revocation.
-
-## Tests and build
+## Tests
 
 ```sh
-npm ci
 npm run lint
 npm run typecheck
 npm test
@@ -68,29 +71,16 @@ npm run build
 npm run test:ui
 ```
 
-The unit and API tests use temporary SQLite storage, a synthetic PDF and mock Google endpoints. They cover rendering, validation, MIME bytes, token encryption, OAuth state and permissions, refresh/revocation, private PDF access, confirmation, concurrent sends, replay, throttling, duplicate blocks and ambiguous results.
+The unit and API suites exercise template rendering, PDF attachment bytes, workspace isolation, OAuth and duplicate sends. The Playwright suite drives the built app through desktop and mobile flows, checks accessibility and confirms one mocked Gmail send. It needs port 3000 available. It uses installed Chrome on macOS, a browser specified by `CHROME_PATH`, or Chromium installed with `npx playwright install chromium`. [Test suites](tests/)
 
-The browser test runs the built Next.js application in an isolated workspace on localhost port 3000. Stop any running app first. It checks editing and resetting templates, draft recovery through mock consent, a mobile layout, automated accessibility checks on the composer and confirmation dialog, cancelling the confirmation, and one confirmed mock delivery in Activity. It uses installed Google Chrome on macOS, accepts a Chromium executable via `CHROME_PATH`, or uses Playwright's Chromium after `npx playwright install chromium`. All Google endpoints are mocked in both suites. Production code has no mock-delivery switch.
+**To verify real delivery**, connect your Gmail account and use **Settings → Preview private PDF**. Address a draft to yourself, review it, and choose **Confirm and send** once. Match the entry in **Activity** with Gmail Sent, then open the PDF in the receiving inbox. A Gmail message ID confirms that Gmail accepted the send. Opening the received attachment verifies delivery and the document itself.
 
-## Storage, security and recovery
+<details>
+<summary><strong>Troubleshooting and recovery</strong></summary>
 
-- Identity-only Google sign-in creates or opens the workspace for the verified Google account. Sessions are separate per browser. The database associates Google’s stable subject with the workspace, and every private API operation obtains that workspace from the server-side session. The public session response contains only sign-in status and configuration readiness.
-- OAuth uses one-time state, PKCE, and encrypted server-side Gmail tokens. Cookies are HttpOnly and SameSite=Lax, with Secure on HTTPS. Gmail authorization must match the signed-in identity. Sign-out drops that session's tokens and cookie; disconnect also requests revocation from Google.
-- Local SQLite data stays under `.data/`. Hosted deployments use a private Turso/libSQL database. Uploaded résumé bytes are accessible only via the authenticated API and within a confirmed Gmail send. Only the original account on localhost can use the default PDF in `private-resume/`. A hosted account uploads its own PDF. The maximum size is 4 MiB on hosted instances and 8 MiB locally.
-- Every review expires after ten minutes and is bound to the session, draft and PDF. A SQLite transaction reserves each send before the Gmail request. Reconfirming a completed review returns its existing acknowledgement. The same recipient, role and email type are blocked for 24 hours after a successful or ambiguous attempt. There is a 10-second interval and a rolling limit of 20 attempts per owner in 24 hours.
-- **Sent** means Gmail returned a message ID. **Failed** means sending was rejected or failed before submission. **Unconfirmed** covers network loss, missing acknowledgements and interrupted pending attempts older than one minute. Refresh Activity to see the latest state. Check Gmail Sent before manually trying again. A process crash between Gmail accepting the email and the local database update can leave the outcome unconfirmed. ApplyFlow never retries a send automatically.
-- Activity shows the latest 200 attempts. It keeps the recipient, role, company, type, time, status and Gmail ID. It does not retain sent subjects or bodies. There is no inbox-reading permission, reply tracking or automated follow-up.
-- For a local backup, stop the app and securely copy `.data/`, `private-resume/`, and `.env.local` together. Changing the encryption key requires reconnecting Gmail. A redirect mismatch usually means the callback URI differs from the exact value above. A permission error can indicate missing API enablement, an unlisted test user, incomplete consent or revoked access.
+- **Google reports `redirect_uri_mismatch`.** Check the web client named by `GOOGLE_CLIENT_ID`. Add the full callback path under **Authorized redirect URIs**. For the current live deployment it is `https://applyflow-sanskar.vercel.app/api/auth/callback`.
+- **Sign-in succeeds but Gmail connection is denied.** Check that the Gmail API is enabled, that the sending account is eligible under the Google project's audience, and that it granted the send permission. Use **Settings → Connect Gmail** to renew an expired or revoked grant.
+- **A send is blocked.** Allow ten seconds between attempts. Each workspace allows up to 20 attempts per rolling 24 hours. A successful or uncertain send also activates the duplicate guard. ApplyFlow leaves retries to the sender.
+- **Back up a local workspace.** Stop the app and securely copy `.data/`, `.env.local` and any local `private-resume/` directory together. Keep the encryption key private and stable. Rotating it requires reconnecting Gmail.
 
-## Source map
-
-| Files | Purpose |
-| --- | --- |
-| `src/app/page.tsx`, `layout.tsx`, `globals.css`, `icon.svg` | Compose, Templates, Activity, Settings and responsive shell |
-| `src/components/Editor.tsx`, `Preview.tsx`, `Review.tsx` | Template editing, live preview and accessible confirmation |
-| `src/app/api/[...action]/route.ts`, `src/lib/api.ts` | Next.js route handlers, request boundaries and private resources |
-| `src/lib/templates.ts` | Reviewed facts, role matching, rendering and validation |
-| `src/lib/store.ts`, `gmail.ts`, `send.ts` | SQLite persistence, OAuth, MIME, review tickets and sending |
-| `tests/logic.test.mjs`, `api.test.mjs`, `google.mock.mjs`, `browser.mjs` | Automated logic, API and browser coverage |
-| `package.json`, `package-lock.json`, `tsconfig.json`, `next-env.d.ts`, `next.config.mjs`, `eslint.config.mjs` | Dependencies, scripts, compilation and framework configuration |
-| `.env.example`, `.gitignore`, `README.md` | Local setup and repository boundaries |
+</details>
